@@ -27,6 +27,7 @@ A single-page, Solo Leveling–themed portfolio for an AI/ML Engineer. It's a sm
 ```
 app.py                  # Flask app: / renders the page, POST /api/chat answers resume questions
 chatbot.py              # Resume RAG: PDF parsing, chunking, BM25 retrieval, answer generation
+tests/test_chatbot.py   # Chatbot answer tests (python -m unittest discover tests)
 requirements.txt        # flask, gunicorn, pypdf, rank-bm25, anthropic, python-dotenv
 .env.example            # Template for a local .env (API key, chatbot settings)
 render.yaml             # Render service config
@@ -77,7 +78,7 @@ The prompt shows `(.venv)` while the environment is active.
 python app.py
 ```
 
-The terminal should print `Resume index built: 40 chunks` and `Running on http://127.0.0.1:5000`. Keep it open, and stop it with Ctrl+C.
+The terminal should print `Resume index built: 44 chunks` and `Running on http://127.0.0.1:5000`. Keep it open, and stop it with Ctrl+C.
 
 **4. Try it**
 
@@ -127,6 +128,8 @@ Pushing to `main` redeploys the service. The settings are in `render.yaml`:
 | Python version | 3.11.0 |
 | `ANTHROPIC_API_KEY` | Optional; set in the Render dashboard to turn on LLM-written chatbot answers |
 
+**Web address:** the service is named `abhimithrapeddi`, which gives https://abhimithrapeddi.onrender.com, the address printed on the resume. Render chooses a service's `onrender.com` address when the service is created. Renaming an existing service does not change its address, so to get this address, create a new web service from this repo (New → Blueprint, or New → Web Service) named `abhimithrapeddi`. If the name is already taken, Render adds a random suffix. Addresses always end in `.onrender.com`; for your own domain (e.g. `abhimithra.com`), buy it and add it under the service's Settings → Custom Domains.
+
 The free Render plan puts the service to sleep after 15 minutes without traffic. The next visit then shows a "Service waking up" screen for 30–60 seconds. To avoid it, use an uptime checker (for example UptimeRobot) to load the URL every 10 minutes, or upgrade to a paid plan.
 
 `app.py` uses `ProxyFix`, so absolute URLs such as `og:image` and `og:url` come out as `https://` behind Render's proxy.
@@ -163,7 +166,7 @@ The **Igris** button (bottom right, a knight's helmet with a red plume) opens a 
 2. **Retrieve:** each question is ranked against the chunks with BM25, plus a small synonym list (for example "college" → education). Dotted terms match by their parts ("React" finds "React.js"), and simple plurals are folded ("hackathons" finds "Hackathon"). For short follow-ups, the previous question is folded in.
    - Broad questions that only name a section ("What projects has Abhimithra built?", "What certifications…?") return every item in that section rather than the top matches.
    - Greetings, "Who are you?" and "Thanks" get short replies from Igris without searching the resume.
-   - "Tell me about Abhi", "Summarize his profile" or "Why should we hire him?" get a fixed overview (`ABOUT_ANSWER`).
+   - "Tell me about Abhi", "Summarize his profile" or "Why should we hire him?" get a fixed overview (`ABOUT_ANSWER`). Its current and previous role names are filled in from the parsed resume, so they stay right when the PDF changes. A role whose dates end in "Present" counts as current.
    - The most common questions get direct answers built from the parsed resume, before search and without the LLM: contact details, location, years of experience (also "Is he a fresher?"), current and first role, work history, and programming languages. "And before that?" steps back one job from the last role mentioned. Small talk ("ok", "bye", "what's up") gets a short reply. Typing "Arise" (or asking how it works) explains the voice wake word, and a typed "Arise, <question>" answers the question. Questions a resume can't answer (notice period, salary, relocation, availability, age) point to the email address and phone number.
 3. **Answer:**
    - **With `ANTHROPIC_API_KEY` set:** Claude (`claude-opus-5-5` at low effort; override with `CHAT_MODEL`) writes a short answer from the retrieved chunks only. The prompt tells it not to invent facts and to point to the email address when the resume doesn't say. The request opts into server-side refusal fallbacks.
@@ -198,6 +201,8 @@ Every response also carries basic security headers: `X-Content-Type-Options: nos
 
 Replacing the resume PDF updates the chatbot on the next deploy. If you rename the resume's section headings, update `SECTIONS` in `chatbot.py`.
 
+**Voice reliability:** iPhones and iPads only allow speech that starts during a tap, so the first tap in the chat (open, send, mic, a suggestion) unlocks speech with a silent utterance. Long sentences are split into pieces under 160 characters, because Chrome stops speaking after about 15 seconds. If the chosen voice fails (Chrome's online "Google" voices fail offline), the rest of the answer is read with the browser's default voice. If the browser ends listening without a final transcript, as Safari often does, the last partial transcript is sent.
+
 Set these in a local `.env` file (see `.env.example`) or, on Render, under **Environment**.
 
 | Environment variable | Default | Purpose |
@@ -213,7 +218,7 @@ All content is in `templates/index.html`:
 - **Hero stats:** `<span class="counter" data-target="N">N</span>`. Keep both numbers the same. "Dungeons Cleared" should match the number of project cards.
 - **Skill bars:** set `data-level="N"`, `style="--level:N%"`, `aria-valuenow="N"` and the visible level to the same value.
 - **Sections:** each `<section data-step="N">` has a matching dot in the step tracker. Tab titles are set in `sectionNames` in `static/js/main.js`.
-- **Resume:** replace `static/resume/Abhimithra_Peddi_Resume.pdf`, keeping the same file name. The chatbot re-reads it on the next start.
+- **Resume:** replace `static/resume/Abhimithra_Peddi_Resume.pdf`, keeping the same file name. The chatbot re-reads it on the next start. Update the matching cards in the Experience section by hand (the current job uses `quest-status active`, past jobs `quest-status cleared`), then run the tests.
 - **Profile photo:** the page shows `static/img/profile-320.webp` (320 × 320, about 15 KB); `profile.webp` is the full-size copy used for link previews. After replacing the photo, regenerate the small copy, for example with Pillow:
 
   ```bash
@@ -226,7 +231,13 @@ All content is in `templates/index.html`:
 
 ## Quality checks
 
-There is no automated test suite; after changes, check these by hand (Chrome DevTools covers most of them):
+Chatbot answers are covered by tests that run against the real resume PDF, with no API key needed. Run them after changing `chatbot.py` or the resume:
+
+```bash
+python -m unittest discover tests
+```
+
+Check the rest by hand (Chrome DevTools covers most of them):
 
 | Check | How |
 |---|---|
