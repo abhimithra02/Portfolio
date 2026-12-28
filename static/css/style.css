@@ -473,6 +473,9 @@ a.dungeon { text-decoration: none; color: inherit; display: block; }
   transition: color 0.3s ease, transform 0.3s ease;
 }
 .dungeon:hover .dungeon-link-icon { color: var(--cyan); transform: translate(2px, -2px); }
+/* Work projects aren't links: no lift on hover, and a note instead of the arrow */
+.dungeon-work:hover { transform: none; }
+.dungeon-private { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; letter-spacing: 0.05em; color: var(--text-dim); margin-top: 12px; }
 
 /* ═══ EDUCATION ═══ */
 .edu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
