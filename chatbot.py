@@ -79,7 +79,7 @@ SYNONYMS = {
     "btech": ["b.tech"], "engineering": ["b.tech"], "diploma": ["education"],
 }
 
-ROLE_LINE = re.compile(r"\|.*\b(19|20)\d{2}\s*$")
+ROLE_LINE = re.compile(r"\|.*\b((19|20)\d{2}|Present|Current)\s*$")
 ROLE_PARTS = re.compile(r"^(?P<title>.+?)\s*\|\s*(?P<org>.+?)\s+(?P<dates>[A-Z][a-z]{2} \d{4}\s*[–-]\s*"
                         r"(?:[A-Z][a-z]{2} \d{4}|Present|Current))$")
 TOKEN = re.compile(r"[a-z0-9][a-z0-9+#.]*[a-z0-9+#]|[a-z0-9]")
@@ -93,14 +93,15 @@ ABOUT = re.compile(
     r"(give|share)( me| us)?( an?)? (overview|summary|intro|introduction) (of|about))\s+"
     r"(abhi|abhimithra|abhi mithra|him|he|mr\.? peddi)(\s+peddi)?\s*(please)?[\s?.!]*$",
     re.I)
+# Role names and dates are filled in from the parsed resume, so they stay right when the PDF changes
 ABOUT_ANSWER = "\n".join([
     "He is an AI/ML Engineer with 7+ years of overall experience, including 5+ years of experience "
     "in Machine Learning, Deep Learning, Generative AI, and production AI systems.",
-    "In his current role, he primarily works on Agentic AI and LLM-based applications. One of his key "
-    "projects is an agentic QA automation platform where LLM agents use function calling to orchestrate "
-    "multiple validation tools, including SEO, broken-link, content-quality, and accessibility checks. "
-    "He has also implemented deterministic fallback mechanisms and human-in-the-loop validation to "
-    "improve reliability.",
+    "{current_line}",
+    "{previous_line} One of his key projects there is an agentic QA automation platform where LLM agents "
+    "use function calling to orchestrate multiple validation tools, including SEO, broken-link, "
+    "content-quality, and accessibility checks, with deterministic fallback mechanisms and "
+    "human-in-the-loop validation to improve reliability.",
     "He has also worked on a RAG-based document intelligence system using LangChain, Pinecone, "
     "embeddings, and hybrid retrieval with vector search and BM25, which reduced manual document "
     "search time by more than 80%.",
@@ -116,9 +117,9 @@ ABOUT_LOOSE = re.compile(
     r"tell (me|us) about yourself|introduce (yourself|him)|"
     r"(his|abhi'?s|abhimithra'?s) (profile|background|overview|bio)\b|"
     r"summar(y|i[sz]e)( of)? (his|the) (profile|background|resume|cv|experience)|profile summary|"
-    r"what does (he|abhi|abhimithra) do|why should (we|i|someone|anyone) hire|"
+    r"what does (he|abhi|abhimithra) do( for (a )?(living|work))?[\s?.!]*$|why should (we|i|someone|anyone) hire|"
     r"(his|abhi'?s) (key )?strengths|elevator pitch|strongest skill|(his|area of) expertise|speciali[sz](es|ation|ed)|"
-    r"(good|best) at\b|something interesting|fun fact|highlights?\b|best project|proudest|biggest achievement)", re.I)
+    r"what('?s| is) (he|abhi|abhimithra) (really )?(good|best) at\b|something interesting|fun fact|highlights?\b|best project|proudest|biggest achievement)", re.I)
 NAME = re.compile(r"^\s*(what is|what's) (his|the candidate'?s) (full )?name\b", re.I)
 YEARS = re.compile(r"\bhow (many years|long|much experience)\b|\byears? of (experience|exp)\b|"
                    r"\b(total|overall) experience\b", re.I)
@@ -168,6 +169,10 @@ LIST_SECTIONS = {
 }
 LIST_FILLER = set("built build done made key main list listed show all other complete different kind type "
                   "major notable worked work any mentioned".split())
+
+
+def is_current(dates):
+    return bool(re.search(r"(Present|Current)\s*$", dates))
 
 
 @dataclass
@@ -263,8 +268,9 @@ def parse_resume(text):
     flush()
 
     if roles:
+        latest = "Currently works as (current role)" if is_current(roles[0]) else "Most recent role"
         chunks.append(Chunk("Experience", "Career timeline",
-                            f"Currently works as (current / most recent role): {roles[0]}. "
+                            f"{latest}: {roles[0]}. "
                             f"First / earliest role: {roles[-1]}. "
                             "Full work history (companies, roles, dates), most recent first: "
                             + "; ".join(roles) + "."))
@@ -320,6 +326,19 @@ class ResumeIndex:
         if len(words) == 1:
             return LIST_SECTIONS.get(words.pop())
         return None
+
+    def role_bullets(self, role):
+        """The resume bullets listed under one role, in order."""
+        head = f"{role['title']} | {role['org']}"
+        return [c.text for c in self.chunks if c.section == "Experience" and c.title.startswith(head)]
+
+    def first_duty(self, role):
+        """The first sentence of a role's first bullet, phrased to follow "he": "architected ..."."""
+        bullets = self.role_bullets(role)
+        if not bullets:
+            return ""
+        first = re.split(r"(?<=\.)\s+", bullets[0])[0].rstrip(".")
+        return first[0].lower() + first[1:]
 
     def section_chunks(self, section):
         return [(c, 1.0) for c in self.chunks if c.section == section]
@@ -380,7 +399,7 @@ class ResumeChatbot:
                 "sources": [], "mode": "greeting",
             }
         if ABOUT.match(question) or ABOUT_LOOSE.search(question):
-            return {"answer": ABOUT_ANSWER, "sources": [{"section": "Summary", "title": ""}], "mode": "about"}
+            return {"answer": self._about_answer(), "sources": [{"section": "Summary", "title": ""}], "mode": "about"}
         direct = self._direct_answer(question, history)
         if direct:
             return direct
@@ -478,10 +497,17 @@ class ResumeChatbot:
                              + (", with Python as his main one." if found[0].startswith("Python") else "."), "Skills")
         if CURRENT_ROLE.search(question) and idx.roles:
             r = idx.roles[0]
-            return reply(f"His most recent role is {r['title']} at {r['org']} ({r['dates']}). "
-                         "There he built an agentic AI platform for website QA and a RAG document "
-                         "chatbot, and ran the AWS deployment. Ask about any of these for details.",
-                         "Experience")
+            lead = "His current role is" if is_current(r["dates"]) else "His most recent role is"
+            text = f"{lead} {r['title']} at {r['org']} ({r['dates']})."
+            duty = idx.first_duty(r)
+            if duty:
+                text += f" Key work there: {duty}."
+            if len(idx.roles) > 1:
+                p = idx.roles[1]
+                text += f" Before that, he was {p['title']} at {p['org']} ({p['dates']})"
+                duty = idx.first_duty(p)
+                text += f". Key work there: {duty}." if duty else "."
+            return reply(text + " Ask about any of these for details.", "Experience")
         words = {w for w in TOKEN.findall(question.lower())} - STOPWORDS
         if words and words <= HISTORY_WORDS and words & {"experience", "experiences", "work", "worked",
                                                           "history", "career", "companies", "jobs",
@@ -493,6 +519,23 @@ class ResumeChatbot:
                 lines.append(f"In total, {PERSON} is an {first}" if first.startswith(("AI", "ML")) else first)
             return reply("\n".join(lines), "Experience")
         return None
+
+    def _about_answer(self):
+        roles = self.index.roles
+        if not roles:
+            return ABOUT_ANSWER.format(current_line="", previous_line="").replace("\n\n", "\n")
+        r = roles[0]
+        if is_current(r["dates"]):
+            current = (f"He currently works as {r['title']} at {r['org'].split(',')[0]}, building "
+                       "production-grade AI systems and LLM-powered applications and owning features "
+                       "from research through to deployment.")
+            p = roles[1] if len(roles) > 1 else r
+            previous = f"Before that, as {p['title']} at {p['org'].split(',')[0]}, he primarily worked on " \
+                       "Agentic AI and LLM-based applications."
+        else:
+            current = f"His most recent role was {r['title']} at {r['org'].split(',')[0]} ({r['dates']})."
+            previous = "There he primarily worked on Agentic AI and LLM-based applications."
+        return ABOUT_ANSWER.format(current_line=current, previous_line=previous)
 
     def _extractive_list(self, section, hits):
         if section == "Projects":
